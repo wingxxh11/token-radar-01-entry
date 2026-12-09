@@ -121,6 +121,7 @@ button.action{background:var(--panel2); color:var(--ink); border:1px solid var(-
 .method p strong{color:var(--ink)}
 .formula{background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px 16px; font-family:var(--mono); font-size:13px; white-space:pre-wrap; color:var(--ink)}
 .method .tablewrap{margin-top:10px}
+.method thead th{white-space:normal}
 .method tbody tr{cursor:default}
 .method tbody tr:hover{background:transparent}
 
@@ -129,7 +130,8 @@ button.action{background:var(--panel2); color:var(--ink); border:1px solid var(-
 .detail{position:fixed; top:0; right:0; height:100dvh; width:min(560px,94vw); background:var(--panel); border-left:1px solid var(--line); z-index:21; overflow-y:auto; padding:20px 22px 40px}
 .detail h2{margin:0 36px 4px 0; font-size:21px}
 .detail .close{position:absolute; top:14px; right:14px; background:var(--panel2); color:var(--ink); border:1px solid var(--line); border-radius:8px; width:34px; height:34px; cursor:pointer; font-size:16px}
-.detail h3{font-size:14px; text-transform:uppercase; letter-spacing:.07em; color:var(--faint); margin:24px 0 10px}
+.detail h3{font-size:14px; text-transform:uppercase; letter-spacing:.07em; color:var(--faint); margin:20px 0 6px}
+.detail .note{font-size:13px; line-height:1.45; color:var(--muted); margin:8px 0}
 .water{display:grid; grid-template-columns:1fr auto; gap:4px 12px; font-size:13.5px}
 .water .amt{font-family:var(--mono); text-align:right}
 .tiltbar{grid-column:1 / -1; height:8px; background:var(--line); border-radius:4px; position:relative; margin:2px 0 8px}
@@ -143,18 +145,18 @@ button.action{background:var(--panel2); color:var(--ink); border:1px solid var(-
 .kv .k{color:var(--faint); font-size:11.5px; text-transform:uppercase; letter-spacing:.06em}
 .kv .v{font-family:var(--mono)}
 .tiers{display:grid; grid-template-columns:repeat(3,1fr); gap:10px}
-.tier{background:var(--panel2); border:1px solid var(--line); border-radius:10px; padding:12px; font-size:12.5px}
+.tier{background:var(--panel2); border:1px solid var(--line); border-radius:10px; padding:10px 11px; font-size:12px; line-height:1.4}
 .tier.core{border-color:var(--teal)}
 .tier .tname{font-weight:700; font-size:13.5px}
-.tier .ev{font-family:var(--mono); font-size:16px; margin:6px 0 2px}
-.tier div{margin:2px 0; color:var(--muted)}
+.tier .ev{font-family:var(--mono); font-size:16px; margin:4px 0 2px}
+.tier div{margin:1px 0; color:var(--muted)}
 .tier div b{color:var(--ink); font-family:var(--mono); font-weight:600}
-.chips{display:flex; gap:8px; flex-wrap:wrap; margin:10px 0}
-.chip{background:var(--panel2); border:1px solid var(--line); border-radius:999px; padding:4px 11px; font-size:12.5px; font-family:var(--mono)}
+.chips{display:flex; gap:8px; flex-wrap:wrap; margin:6px 0}
+.chip{background:var(--panel2); border:1px solid var(--line); border-radius:999px; padding:3px 11px; font-size:12.5px; font-family:var(--mono)}
 ol.steps{margin:0; padding-left:22px}
-ol.steps li{margin:0 0 12px; font-size:13.5px; color:var(--muted)}
+ol.steps li{margin:0 0 9px; font-size:13.5px; line-height:1.45; color:var(--muted)}
 ol.steps li .stext{color:var(--ink)}
-.stepchips{display:flex; gap:6px; flex-wrap:wrap; margin-top:5px}
+.stepchips{display:flex; gap:6px; flex-wrap:wrap; margin-top:3px}
 .stepchips .chip{font-size:11.5px}
 ul.signals{margin:0; padding-left:18px; color:var(--muted); font-size:13.5px}
 .scenario{width:100%; font-size:13px}
