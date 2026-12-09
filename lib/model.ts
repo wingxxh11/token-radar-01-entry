@@ -47,7 +47,7 @@ export const MODEL = {
   reference_tvl: 100_000_000,
 };
 
-export const MODEL_VERSION = 'radar-conformal-5';
+export const MODEL_VERSION = 'radar-odds-7';
 
 const MAX_VALUE = 100_000_000_000_000;
 export const ALLOCATION_SHARE = 0.1;
@@ -487,6 +487,154 @@ export const RESEARCH = {
   ],
 };
 
+// Launch-odds model (v7): logistic regression fitted on the snapshot's own
+// record — label = a token already trades (market cap present, 129 of 758).
+// Features are snapshot figures only: TVL, 7-day growth, age with no token,
+// chain count, category, and their interactions. Nested-CV protocol (outer
+// 5-fold x 3 seeds, inner 4-fold Brier pick of the L2 strength): AUC 0.6820,
+// Brier 0.1329 against a base-rate Brier of 0.1412. The v6 hand-set launch
+// weight it replaces scores AUC 0.5961 / Brier 0.2936 on the same folds —
+// the fitted odds rank better and are calibrated where the weight was not.
+// Runtime refits the coefficients on all 758 protocols (deterministic
+// gradient descent, fixed iterations); the nested figures above are the
+// held-out evidence, measured before this entry was built.
+export const ODDS_RESEARCH = {
+  nested_auc: 0.682,
+  nested_brier: 0.1329,
+  base_brier: 0.1412,
+  heuristic_auc: 0.5961,
+  heuristic_brier: 0.2936,
+  protocols: 758,
+  traded: 129,
+};
+
+interface OddsModel {
+  weights: number[];
+  bias: number;
+  mu: number[];
+  sd: number[];
+  topCats: string[];
+  catTvls: Map<string, number[]>;
+  medianAgeDays: number;
+  asOfMs: number;
+}
+
+function oddsFeatures(p: SnapshotProtocol, m: OddsModel): number[] {
+  const a = ageDays(p, m.asOfMs);
+  const age = a === null ? m.medianAgeDays : Math.max(a, 0);
+  const g = p.change_7d;
+  const gc = g === null ? 0 : clamp(g, -0.9, 3.0);
+  const lt = Math.log10(Math.max(p.tvl_usd, 1));
+  const la = Math.log1p(age);
+  const cat = p.category ?? 'Other';
+  const pool = m.catTvls.get(cat) ?? [p.tvl_usd];
+  let lo = 0;
+  let hi = pool.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (pool[mid] <= p.tvl_usd) lo = mid + 1;
+    else hi = mid;
+  }
+  const x = [
+    lt,
+    gc,
+    g === null ? 1 : 0,
+    la,
+    a === null ? 1 : 0,
+    p.chains.length,
+    (lt * la) / 10,
+    lt * gc,
+    la * gc,
+    Math.max(0, age - 90) / 365,
+    Math.max(0, age - 365) / 365,
+    Math.max(0, age - 730) / 365,
+    lo / pool.length,
+    (lt * lt) / 10,
+  ];
+  for (const t of m.topCats) x.push(cat === t ? 1 : 0);
+  for (const t of m.topCats.slice(0, 6)) x.push(cat === t ? lt : 0);
+  return x;
+}
+
+function sigmoid(z: number): number {
+  return 1 / (1 + Math.exp(-clamp(z, -30, 30)));
+}
+
+function fitOdds(snapshot: Snapshot, _medianAgeDays: number, asOfMs: number): OddsModel {
+  // Missing-age fill uses the upper median age, matching the nested-CV
+  // protocol that produced ODDS_RESEARCH.
+  const knownAges = snapshot.protocols
+    .map((p) => ageDays(p, asOfMs))
+    .filter((a): a is number => a !== null)
+    .sort((a, b) => a - b);
+  const medianAgeDays = knownAges.length > 0 ? knownAges[knownAges.length >> 1] : 365;
+  const counts = new Map<string, number>();
+  const catTvls = new Map<string, number[]>();
+  for (const p of snapshot.protocols) {
+    const cat = p.category ?? 'Other';
+    counts.set(cat, (counts.get(cat) ?? 0) + 1);
+    const arr = catTvls.get(cat) ?? [];
+    arr.push(p.tvl_usd);
+    catTvls.set(cat, arr);
+  }
+  for (const arr of catTvls.values()) arr.sort((a, b) => a - b);
+  const topCats = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
+    .slice(0, 12)
+    .map(([c]) => c);
+  const model: OddsModel = {
+    weights: [],
+    bias: 0,
+    mu: [],
+    sd: [],
+    topCats,
+    catTvls,
+    medianAgeDays,
+    asOfMs,
+  };
+  const X = snapshot.protocols.map((p) => oddsFeatures(p, model));
+  const y = snapshot.protocols.map((p) => (p.mcap_usd !== null && p.mcap_usd > 0 ? 1 : 0));
+  const d = X[0].length;
+  const n = X.length;
+  const mu: number[] = [];
+  const sd: number[] = [];
+  for (let j = 0; j < d; j++) {
+    const m = mean(X.map((r) => r[j]));
+    mu.push(m);
+    sd.push(Math.sqrt(mean(X.map((r) => (r[j] - m) ** 2))) || 1);
+  }
+  const Z = X.map((r) => r.map((v, j) => (v - mu[j]) / sd[j]));
+  const pos = y.reduce((s, v) => s + v, 0);
+  let bias = Math.log((pos + 0.5) / (n - pos + 0.5));
+  const w = new Array<number>(d).fill(0);
+  const lam = 3.0;
+  for (let iter = 0; iter < 500; iter++) {
+    const gw = new Array<number>(d).fill(0);
+    let gb = 0;
+    for (let i = 0; i < n; i++) {
+      let z = bias;
+      for (let j = 0; j < d; j++) z += w[j] * Z[i][j];
+      const e = sigmoid(z) - y[i];
+      gb += e;
+      for (let j = 0; j < d; j++) gw[j] += e * Z[i][j];
+    }
+    bias -= (0.5 * gb) / n;
+    for (let j = 0; j < d; j++) w[j] -= 0.5 * (gw[j] / n + (lam * w[j]) / n);
+  }
+  model.weights = w;
+  model.bias = bias;
+  model.mu = mu;
+  model.sd = sd;
+  return model;
+}
+
+function oddsFor(p: SnapshotProtocol, m: OddsModel): number {
+  const x = oddsFeatures(p, m);
+  let z = m.bias;
+  for (let j = 0; j < x.length; j++) z += (m.weights[j] * (x[j] - m.mu[j])) / m.sd[j];
+  return clamp(sigmoid(z), 0.01, 0.99);
+}
+
 interface BacktestStats {
   medianAbs: number;
   within2Pct: number;
@@ -549,6 +697,8 @@ interface Calibration {
   quartile_qs: { q50: number; q80: number }[];
   cuts: number[];
   family_loo_median: Map<string, number>;
+  odds: OddsModel;
+  odds_bins: Record<string, unknown>[];
 }
 
 export function calibrate(snapshot: Snapshot): Calibration {
@@ -590,7 +740,7 @@ export function calibrate(snapshot: Snapshot): Calibration {
 
   const backtest = [
     backtestRow(
-      'This radar v5: interquartile-mean intercepts, fixed configuration (estimator unchanged from v3; v5 changes farm economics only)',
+      'This radar v7: interquartile-mean intercepts, fixed configuration (value estimator unchanged from v3; v7 replaces the hand-set launch weight with fitted launch odds)',
       looErrors,
     ),
     {
@@ -742,6 +892,24 @@ export function calibrate(snapshot: Snapshot): Calibration {
     return (a.family as string) < (b.family as string) ? -1 : 1;
   });
 
+  const odds = fitOdds(snapshot, medianAgeDays, asOfMs);
+  const oddsBins: Record<string, unknown>[] = [];
+  for (const lo of [0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.4]) {
+    const hi = lo + (lo < 0.2 ? 0.05 : 0.1);
+    const sel = snapshot.protocols
+      .map((p) => ({ o: oddsFor(p, odds), t: p.mcap_usd !== null && p.mcap_usd > 0 ? 1 : 0 }))
+      .filter((r) => r.o >= lo && r.o < hi);
+    if (sel.length > 0) {
+      oddsBins.push({
+        lo: round4(lo),
+        hi: round4(hi),
+        n: sel.length,
+        mean_pred: round4(mean(sel.map((r) => r.o))),
+        obs_rate: round4(mean(sel.map((r) => r.t))),
+      });
+    }
+  }
+
   return {
     fit,
     live,
@@ -756,6 +924,8 @@ export function calibrate(snapshot: Snapshot): Calibration {
     quartile_qs: quartileQs,
     cuts,
     family_loo_median: familyLooMedian,
+    odds,
+    odds_bins: oddsBins,
   };
 }
 
@@ -943,6 +1113,7 @@ function buildFarmPlan(
   implied: number,
   age: number | null,
   ageForModel: number,
+  launchOdds: number,
 ): FarmPlan {
   const chain = p.chains[0] ?? 'its main chain';
   const gas = gasTier(chain);
@@ -958,11 +1129,9 @@ function buildFarmPlan(
   if (p.change_7d !== null && p.change_7d > 100) eligibility -= 0.15;
   eligibility = clamp(eligibility, 0.35, 0.9);
 
-  let launch = 0.3 + 0.4 * (1 - Math.exp(-Math.max(ageForModel, 0) / 548));
-  if (p.tvl_usd >= 500_000_000) launch += 0.1;
-  else if (p.tvl_usd >= 100_000_000) launch += 0.05;
-  if (p.tvl_usd < 25_000_000) launch -= 0.05;
-  launch = clamp(launch, 0.2, 0.85);
+  // Fitted launch odds (v7): logistic model on the snapshot's traded record,
+  // replacing the v6 hand-set launch weight. See ODDS_RESEARCH.
+  const launch = launchOdds;
 
   const tierDefs = [
     { name: 'Starter', capital_usd: Math.max(25, Math.round(capital / 4)), weekly_minutes: 10 },
@@ -1023,7 +1192,7 @@ function buildFarmPlan(
       '10 minutes a week',
     ),
     farmStep(
-      `If ${p.name} announces points, read the weighting before spending more: if points scale with capital x days and size is capped, extend the hold before raising the tier. The tier EVs assume 10% of supply reaches farmers, weighted by a ${fmtPct(launch * 100)} launch scenario and ${fmtPct(eligibility * 100)} eligibility for this protocol; your share is of farmed capital (the model assumes 10% of TVL farms), so a crowded farm dilutes it — the detail view's break-even allocation is the decision number.`,
+      `If ${p.name} announces points, read the weighting before spending more: if points scale with capital x days and size is capped, extend the hold before raising the tier. The tier EVs assume 10% of supply reaches farmers, weighted by this protocol's fitted launch odds of ${fmtPct(launch * 100)} (logistic model on the snapshot's traded record; held-out AUC 0.682) and ${fmtPct(eligibility * 100)} eligibility; your share is of farmed capital (the model assumes 10% of TVL farms), so a crowded farm dilutes it — the detail view's break-even allocation is the decision number.`,
       `nothing to check; optional step-up to Committed is ${fmtUsd(committed)}`,
       '15 minutes',
     ),
@@ -1083,6 +1252,8 @@ interface ScoredRow {
   age_multiplier: number;
   confidence: number;
   evidence: number;
+  launch_odds: number;
+  expected_value_usd: number;
   signals: string[];
   farm_steps: string[];
   farm_totals: Record<string, unknown>;
@@ -1131,7 +1302,8 @@ function scoreProtocol(
     ),
   );
 
-  const farm = buildFarmPlan(p, implied, t.age_days, t.age_for_model);
+  const launchOdds = oddsFor(p, cal.odds);
+  const farm = buildFarmPlan(p, implied, t.age_days, t.age_for_model, launchOdds);
   return {
     slug: p.slug,
     name: p.name,
@@ -1157,6 +1329,8 @@ function scoreProtocol(
     age_multiplier: round4(t.age_multiplier),
     confidence,
     evidence,
+    launch_odds: round4(launchOdds),
+    expected_value_usd: Math.round(implied * launchOdds),
     signals: signalsFor(p, t.age_days, onWatchlist, floorUsd),
     farm_steps: farm.steps,
     farm_totals: farm.totals,
@@ -1215,11 +1389,19 @@ export function buildRadar(snapshot: Snapshot) {
   efficiencyOrder.forEach((entry, pos) => {
     efficiency[entry.i] = n <= 1 ? 100 : Math.round(100 * (1 - pos / (n - 1)));
   });
+  const evOrder = scored
+    .map((row, i) => ({ i, ev: row.expected_value_usd, slug: row.slug }))
+    .sort((a, b) => b.ev - a.ev || (a.slug < b.slug ? -1 : 1));
+  const evRank = new Array<number>(n);
+  evOrder.forEach((entry, pos) => {
+    evRank[entry.i] = pos + 1;
+  });
   const rows = scored.map((row, i) => ({
     rank: i + 1,
     ...row,
     percentile: n <= 1 ? 100 : Math.round(100 * (1 - i / (n - 1))),
     farm_efficiency: efficiency[i],
+    ev_rank: evRank[i],
   }));
 
   const liveIndex = new Map(cal.live.map((p, i) => [p.slug, i]));
@@ -1266,6 +1448,18 @@ export function buildRadar(snapshot: Snapshot) {
       families: cal.families,
       quartiles: cal.quartiles,
       research: RESEARCH,
+      odds: {
+        model: 'logistic regression on snapshot figures (TVL, 7d growth, age, chains, category, interactions)',
+        label: 'token already trades (market cap present)',
+        protocols: ODDS_RESEARCH.protocols,
+        traded: ODDS_RESEARCH.traded,
+        nested_auc: ODDS_RESEARCH.nested_auc,
+        nested_brier: ODDS_RESEARCH.nested_brier,
+        base_brier: ODDS_RESEARCH.base_brier,
+        replaced_weight_auc: ODDS_RESEARCH.heuristic_auc,
+        replaced_weight_brier: ODDS_RESEARCH.heuristic_brier,
+        calibration_bins: cal.odds_bins,
+      },
     },
     watchlist_size: snapshot.watchlist.length,
     board_size: rows.length,

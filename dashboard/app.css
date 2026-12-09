@@ -78,18 +78,20 @@ tbody tr:focus{outline:2px solid var(--teal); outline-offset:-2px}
 .proto .psub{font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
 /* board table: fixed layout so every column fits the shell at 1440px */
 #board-table{table-layout:fixed}
-#board-table thead th:nth-child(1){width:5%}
-#board-table thead th:nth-child(2){width:18%}
-#board-table thead th:nth-child(3){width:8%}
-#board-table thead th:nth-child(4){width:7%}
-#board-table thead th:nth-child(5){width:6%}
+#board-table thead th:nth-child(1){width:4%}
+#board-table thead th:nth-child(2){width:16%}
+#board-table thead th:nth-child(3){width:7%}
+#board-table thead th:nth-child(4){width:6%}
+#board-table thead th:nth-child(5){width:5%}
 #board-table thead th:nth-child(6){width:5%}
-#board-table thead th:nth-child(7){width:9%}
-#board-table thead th:nth-child(8){width:26%}
+#board-table thead th:nth-child(7){width:8%}
+#board-table thead th:nth-child(8){width:7%}
 #board-table thead th:nth-child(9){width:16%}
+#board-table thead th:nth-child(10){width:15%}
+#board-table thead th:nth-child(11){width:11%}
 #board-table tbody td{overflow:hidden}
-#board-table td:last-child .num{display:inline-block; vertical-align:middle}
-#board-table td:last-child .bar{display:inline-block; width:52%; min-width:0; margin:0 0 0 6px; vertical-align:middle}
+#board-table td:nth-child(10) .num{display:inline-block; vertical-align:middle}
+#board-table td:nth-child(10) .bar{display:inline-block; width:52%; min-width:0; margin:0 0 0 6px; vertical-align:middle}
 .badge{display:inline-block; font-size:10.5px; padding:2px 8px; border-radius:999px; white-space:nowrap}
 .badge.watch{color:#2a1c02; background:var(--amber); font-weight:650}
 .badge.early{color:#06251f; background:var(--teal); font-weight:650}

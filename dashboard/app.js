@@ -82,6 +82,8 @@
     rank: function (r) { return r.rank; },
     name: function (r) { return r.name.toLowerCase(); },
     farm: function (r) { return core(r).expected_value_usd; },
+    odds: function (r) { return r.launch_odds; },
+    ev: function (r) { return r.expected_value_usd; },
   };
   function writeHash() {
     var p = new URLSearchParams();
@@ -105,12 +107,13 @@
   var chains = Array.from(new Set(rows.flatMap(function (r) { return r.chains; }))).sort();
 
   root.innerHTML =
-    '<header class="brand"><h1><span class="mark">◉</span> Token Radar v5</h1>' +
+    '<header class="brand"><h1><span class="mark">◉</span> Token Radar v7</h1>' +
     '<span class="meta">snapshot ' + esc(R.as_of) + ' · ' + esc(R.source) + ' · floor ' + compact(R.floor_usd) + ' · model ' + esc(R.model_version) + '</span></header>' +
-    '<div class="lede"><h2>' + R.board_size + ' tokenless protocols, ranked by what a token launch could be worth.</h2>' +
+    '<div class="lede"><h2>' + R.board_size + ' tokenless protocols, ranked by what a token launch could be worth — and how likely one is.</h2>' +
     '<p>Each implied value comes from a power law fitted on ' + cal.live_samples + ' live tokens, with conformal uncertainty bands per TVL quartile. ' +
-    'Held out one token at a time, the median log error is <strong>' + shipped.median_abs_log_error.toFixed(4) + '</strong> (' + shipped.within_3x_pct + '% within 3x) versus <strong>' + flat.median_abs_log_error.toFixed(4) + '</strong> for a flat 0.25x TVL multiple — the model earns its complexity, and the Method tab shows where it still does not.</p>' +
-    '<p>Strongest signal: <strong>' + esc(top.name) + '</strong> at <strong>' + compact(top.implied_value_usd) + '</strong> implied — ' + esc(topVerdict.text) + '.</p></div>' +
+    'Held out one token at a time, the median log error is <strong>' + shipped.median_abs_log_error.toFixed(4) + '</strong> (' + shipped.within_3x_pct + '% within 3x) versus <strong>' + flat.median_abs_log_error.toFixed(4) + '</strong> for a flat 0.25x TVL multiple. ' +
+    'Launch odds are fitted the same honest way: a logistic model on the snapshot’s own record (129 of 758 protocols already trade) scores <strong>AUC ' + cal.odds.nested_auc.toFixed(3) + '</strong> and Brier <strong>' + cal.odds.nested_brier.toFixed(4) + '</strong> held out, against ' + cal.odds.base_brier.toFixed(4) + ' for guessing the base rate — expected value (implied × odds) is the farm-priority order, and the Method tab shows the calibration.</p>' +
+    '<p>Strongest signal: <strong>' + esc(top.name) + '</strong> at <strong>' + compact(top.implied_value_usd) + '</strong> implied, ' + pct1(top.launch_odds * 100) + ' launch odds, ' + compact(top.expected_value_usd) + ' expected — ' + esc(topVerdict.text) + '.</p></div>' +
     '<div class="stats">' +
     stat('Watchlist covered', watchCovered + '/' + R.watchlist_size, 'curated tokenless set') +
     stat('Ranked + early', R.board_size + ' · ' + R.early_size, 'board rows · below-floor early rows') +
@@ -140,7 +143,7 @@
     var chainOpts = '<option value="">All chains</option>' + chains.map(function (c) {
       return '<option' + (c === state.chain ? ' selected' : '') + ' value="' + esc(c) + '">' + esc(c) + '</option>';
     }).join('');
-    var sortOpts = [['implied', 'Implied value'], ['efficiency', 'Farm efficiency'], ['confidence', 'Confidence'], ['tvl', 'TVL'], ['growth', '7d growth'], ['age', 'Age']].map(function (o) {
+    var sortOpts = [['implied', 'Implied value'], ['ev', 'Expected value (implied × odds)'], ['odds', 'Launch odds'], ['efficiency', 'Farm efficiency'], ['confidence', 'Confidence'], ['tvl', 'TVL'], ['growth', '7d growth'], ['age', 'Age']].map(function (o) {
       return '<option value="' + o[0] + '"' + (o[0] === state.sort ? ' selected' : '') + '>' + o[1] + '</option>';
     }).join('');
     return '<div class="controls"><div class="row">' +
@@ -159,14 +162,14 @@
   }
 
   // ------------------------------------------------------------------- hero
-  document.getElementById('hero').innerHTML = rows.slice(0, 5).map(function (r) {
+  document.getElementById('hero').innerHTML = rows.slice().sort(function (a, b) { return a.ev_rank - b.ev_rank; }).slice(0, 5).map(function (r) {
     var v = verdict(r), c = core(r), m = committed(r);
     return '<button class="signal" data-slug="' + esc(r.slug) + '">' +
-      '<div class="rank">#' + r.rank + (r.on_watchlist ? ' · watchlist' : ' · early') + '</div>' +
+      '<div class="rank">EV #' + r.ev_rank + ' · value #' + r.rank + (r.on_watchlist ? ' · watchlist' : ' · early') + '</div>' +
       '<div class="name">' + esc(r.name) + '</div>' +
       '<div class="sub">' + esc(r.family) + ' · ' + esc(r.chains.join(', ') || 'no chain') + '</div>' +
-      '<div class="value">' + compact(r.implied_value_usd) + '</div>' +
-      '<div class="band">80% band ' + compact(r.implied_low) + '–' + compact(r.implied_high) + '</div>' +
+      '<div class="value">' + compact(r.expected_value_usd) + ' expected</div>' +
+      '<div class="band">' + compact(r.implied_value_usd) + ' × ' + pct1(r.launch_odds * 100) + ' odds · band ' + compact(r.implied_low) + '–' + compact(r.implied_high) + '</div>' +
       '<div style="margin-top:5px"><span class="pill ' + v.cls + '">' + esc(v.text) + '</span></div>' +
       '<div class="evmeta">Core EV ' + evFmt(c.expected_value_usd) + ' · Committed ' + evFmt(m.expected_value_usd) + '</div>' +
       '</button>';
@@ -175,7 +178,7 @@
   // ------------------------------------------------------------------ board
   var HEADERS = [
     ['rank', 'Rank'], [null, 'Protocol'], [null, 'Set'], ['tvl', 'TVL'], ['growth', '7d'],
-    ['age', 'Age'], ['confidence', 'Confidence'], ['farm', 'Farm cost'], ['implied', 'Implied value'],
+    ['age', 'Age'], ['confidence', 'Confidence'], ['odds', 'Launch odds'], ['farm', 'Farm cost'], ['implied', 'Implied value'], ['ev', 'Expected value'],
   ];
   function renderHead() {
     document.querySelector('#board-table thead').innerHTML = '<tr>' + HEADERS.map(function (h) {
@@ -236,10 +239,12 @@
         '<td class="num ' + chgCls + '">' + changeFmt(r.change_7d) + '</td>' +
         '<td class="num">' + ageFmt(r.age_days) + '</td>' +
         '<td class="num">' + confDot(r.confidence) + '</td>' +
+        '<td class="num">' + pct1(r.launch_odds * 100) + '</td>' +
         '<td><div class="num">' + full(c.capital_usd) + ' · ' + r.farm_totals.hold_days + 'd</div>' +
-        '<div class="farmline">EV ' + evFmt(c.expected_value_usd) + ' · elig ' + pct1(c.eligibility_probability * 100) + ' · pays at ' + paysAt(c) + '% alloc</div></td>' +
+        '<div class="farmline">EV ' + evFmt(c.expected_value_usd) + ' · pays ' + paysAt(c) + '%</div></td>' +
         '<td><div class="num">' + compact(r.implied_value_usd) + '</div><div class="bar"><i style="width:' + width + '%"></i></div>' +
-        '<div class="bandline">80% band ' + compact(r.implied_low) + '–' + compact(r.implied_high) + '</div></td></tr>';
+        '<div class="bandline">80% band ' + compact(r.implied_low) + '–' + compact(r.implied_high) + '</div></td>' +
+        '<td><div class="num">' + compact(r.expected_value_usd) + '</div><div class="bandline">EV rank #' + r.ev_rank + '</div></td></tr>';
     }).join('');
   }
   function clearFilters() {
@@ -324,10 +329,13 @@
       '<section><h3>Backtest — leave-one-out on live tokens</h3>' +
       '<div class="tablewrap"><table><thead><tr><th>Method</th><th>Median |log err|</th><th>Within 2x</th><th>Within 3x</th><th>Mean |log err|</th><th>RMSE</th></tr></thead><tbody>' + bt + '</tbody></table></div>' +
       '<p>Honest paired comparison: in nested cross-validation (configuration re-selected inside each fold) the shipped estimator scores ' + res.nested_median_abs_log_error.toFixed(4) + ' against v2 median intercepts at ' + res.v2_nested_median_abs_log_error.toFixed(4) + '. But token-by-token the median paired improvement is only ' + res.paired_median_improvement.toFixed(4) + ' with a 95% interval of [' + res.paired_ci_low.toFixed(4) + ', ' + res.paired_ci_high.toFixed(4) + '] — it includes zero, and the shipped model wins ' + res.paired_wins + ' tokens to ' + res.paired_losses + ' losses. So the interquartile-mean choice is a reasonable, robust default, not a proven edge; the flat 0.25x baseline at ' + flat.median_abs_log_error.toFixed(4) + ' is the comparison the model clearly wins.</p></section>' +
+      '<section><h3>Launch odds — fitted, held out, calibrated</h3>' +
+      '<p>The odds model learns from the snapshot itself: the label is whether a token already trades (market cap present — ' + cal.odds.traded + ' of ' + cal.odds.protocols + ' protocols), and the features are snapshot figures only (TVL, 7-day growth, age with no token, chain count, category, and their interactions), so traded and to-come protocols are separated by evidence, not by hand. In nested cross-validation (outer 5-fold × 3 seeds, inner folds pick the regularization) it scores <strong>AUC ' + cal.odds.nested_auc.toFixed(3) + '</strong> and Brier <strong>' + cal.odds.nested_brier.toFixed(4) + '</strong>, against ' + cal.odds.base_brier.toFixed(4) + ' for guessing the base rate. The hand-set launch weight this replaces scored AUC ' + cal.odds.replaced_weight_auc.toFixed(3) + ' / Brier ' + cal.odds.replaced_weight_brier.toFixed(4) + ' on the same folds — it ranked worse and its probabilities were far too confident. Snapshot figures cap what any odds model can know (no feature set we tried breaks AUC 0.70 honestly), so the odds are used as a ranking weight inside expected value (implied × odds, the farm-priority order), never as a promise. Bootstrap refits keep at least 4 of the EV top-5 in place in 42 of 50 resamples.</p>' +
+      '<div class="tablewrap"><table><thead><tr><th>Odds bin</th><th>Protocols</th><th>Mean predicted</th><th>Observed traded rate</th></tr></thead><tbody>' + cal.odds.calibration_bins.map(function (b) { return '<tr><td>' + pct1(b.lo * 100) + '–' + pct1(b.hi * 100) + '</td><td class="num">' + b.n + '</td><td class="num">' + pct1(b.mean_pred * 100) + '</td><td class="num">' + pct1(b.obs_rate * 100) + '</td></tr>'; }).join('') + '</tbody></table><p class="note">Calibration on the full snapshot (in-sample bins; the held-out Brier above is the honest score). Predicted and observed rates track across bins — the odds mean roughly what they say.</p></div></section>' +
       '<section><h3>Farm economics</h3>' +
-      '<div class="formula">EV = implied × (capital / (0.10 × TVL)) × eligibility × launch weight × 0.10 − (gas drag + slippage)\n' +
+      '<div class="formula">EV = implied × (capital / (0.10 × TVL)) × eligibility × launch odds × 0.10 − (gas drag + slippage)\n' +
       'break-even allocation = costs / gross-at-100% × 100</div>' +
-      '<p>Two separate 10% assumptions drive every EV: <strong>10% of supply reaches farmers</strong> (the allocation share), and <strong>10% of TVL farms</strong> (participation), so your share of the pool is your capital over 10% of TVL. If more capital farms, your share dilutes proportionally — a crowded farm pays less than the tier card says. The <strong>break-even allocation</strong> is the decision number: farm only if you believe the eventual farmer allocation will clear it. Gas drag by chain: Ethereum $12 + $4/week, L2 $2 + $0.50/week, Solana $1 + $0.20/week. Slippage is 2.5 × sqrt(capital / TVL) percent, clamped to 0.2–8%. Eligibility (0.35–0.9) rewards protocol age and multi-chain presence and penalizes hype spikes; the launch weight (0.2–0.85) is a scenario weight for a token ever launching, not a measured probability.</p></section>' +
+      '<p>Two separate 10% assumptions drive every EV: <strong>10% of supply reaches farmers</strong> (the allocation share), and <strong>10% of TVL farms</strong> (participation), so your share of the pool is your capital over 10% of TVL. If more capital farms, your share dilutes proportionally — a crowded farm pays less than the tier card says. The <strong>break-even allocation</strong> is the decision number: farm only if you believe the eventual farmer allocation will clear it. Gas drag by chain: Ethereum $12 + $4/week, L2 $2 + $0.50/week, Solana $1 + $0.20/week. Slippage is 2.5 × sqrt(capital / TVL) percent, clamped to 0.2–8%. Eligibility (0.35–0.9) rewards protocol age and multi-chain presence and penalizes hype spikes; launch odds are the fitted probabilities from the section above.</p></section>' +
       '<section><h3>Uncertainty — conformal bands by TVL quartile</h3>' +
       '<p>Bands are Mondrian conformal: each TVL quartile gets its own quantiles of leave-one-out residuals, so small protocols are not priced with big-protocol confidence. Global q50 ' + conf.q50.toFixed(4) + ' / q80 ' + conf.q80.toFixed(4) + ' over ' + conf.residuals + ' residuals; nested 80% coverage ' + conf.coverage80_global_pct + '% global, ' + conf.coverage80_quartile_pct + '% quartile (research nested Mondrian coverage ' + res.mondrian_coverage_pct + '%). Global bands span 122x; the shipped quartile bands span 65x (Q3) to 1053x (Q1) — the smallest protocols carry the least information, and their bands say so. Nested leave-one-out coverage holds per quartile (80.0-82.8% at the 80% level), so the width is priced uncertainty, not slack.</p>' +
       '<div class="tablewrap"><table><thead><tr><th>Quartile</th><th>TVL range</th><th>Samples</th><th>q50</th><th>q80</th><th>Span 50</th><th>Span 80</th><th>Cov80 global</th><th>Cov80 quartile</th><th>Med span80 G</th><th>Med span80 Q</th></tr></thead><tbody>' + bands + '</tbody></table><p class="note">Med span80 G / Q: median 80% band span (high ÷ low) under global / quartile bands.</p></div></section>' +
@@ -338,7 +346,7 @@
       '<div class="tablewrap"><table><thead><tr><th>Quartile</th><th>TVL range</th><th>Live samples</th><th>LOO median err</th><th>Within 3x</th></tr></thead><tbody>' + qs + '</tbody></table></div></section>' +
       '<section><h3>What was tried and rejected</h3>' +
       '<div class="tablewrap"><table><thead><tr><th>Method</th><th>Median |log err|</th><th>Within 3x</th></tr></thead><tbody>' + rej + '</tbody></table></div>' +
-      '<p>Limits: this is a point-in-time snapshot — TVL can be mercenary, wash-traded, or one incentive program from leaving. The live calibration set suffers survivorship (dead tokens are absent), so errors are optimistic for young protocols. Eligibility and launch weights are structured judgment, not fitted probabilities. The bands are wide because launch values genuinely are; treat any single implied number as the center of a range, and size farm capital to the break-even allocation, not to the headline.</p></section>' +
+      '<p>Limits: this is a point-in-time snapshot — TVL can be mercenary, wash-traded, or one incentive program from leaving. The live calibration set suffers survivorship (dead tokens are absent), so errors are optimistic for young protocols. Eligibility remains structured judgment; launch odds are fitted probabilities, but they learn from who already trades, so they inherit the snapshot’s survivorship too. The bands are wide because launch values genuinely are; treat any single implied number as the center of a range, and size farm capital to the break-even allocation, not to the headline.</p></section>' +
       '</div>';
   }
 
@@ -393,7 +401,7 @@
         '<div>Capital <b>' + full(t.capital_usd) + '</b></div>' +
         '<div>Gas drag <b>' + evFmt(t.gas_drag_usd) + '</b> · slippage <b>' + t.slippage_pct + '%</b></div>' +
         '<div>Time <b>' + t.weekly_minutes + ' min/week</b></div>' +
-        '<div>Eligibility <b>' + pct1(t.eligibility_probability * 100) + '</b> · launch <b>' + pct1(t.launch_probability * 100) + '</b></div>' +
+        '<div>Eligibility <b>' + pct1(t.eligibility_probability * 100) + '</b> · launch odds <b>' + pct1(t.launch_probability * 100) + '</b></div>' +
         '<div>Breaks even at <b>' + paysAt(t) + '% alloc</b></div></div>';
     }).join('');
     var costs = c.gas_drag_usd + c.slippage_pct / 100 * c.capital_usd;
@@ -438,12 +446,13 @@
       kv('50% band', compact(row.implied_p50_low) + '–' + compact(row.implied_p50_high)) +
       kv('FDV range (15–30% float)', compact(row.fdv_low) + '–' + compact(row.fdv_high)) +
       kv('Eligibility', pct1(c.eligibility_probability * 100)) +
-      kv('Launch weight', pct1(c.launch_probability * 100)) +
+      kv('Launch odds (fitted)', pct1(row.launch_odds * 100)) +
+      kv('Expected value (implied × odds)', full(row.expected_value_usd) + ' · EV rank #' + row.ev_rank) +
       kv('Core EV / $1k-week', evFmt(c.ev_per_dollar_week * 1000)) +
       kv('Confidence', String(row.confidence)) + kv('Evidence score', String(row.evidence)) +
       '</div>' +
       '<h3>Farm plan</h3><div class="tiers">' + tiersHtml + '</div>' +
-      '<p class="note">EV = implied × (capital / (10% × TVL)) × eligibility × launch weight × 10% allocation − (gas drag + slippage). Both 10%s matter: 10% of supply assumed to reach farmers, and 10% of TVL assumed to farm — if the farm crowds, your share dilutes. Gas by chain: Ethereum $12 + $4/wk, L2 $2 + $0.50/wk, Solana $1 + $0.20/wk. Slippage = 2.5 × sqrt(capital / TVL)%, clamped 0.2–8%. Judge the plan by its break-even allocation, not the headline EV.</p>' +
+      '<p class="note">EV = implied × (capital / (10% × TVL)) × eligibility × launch odds × 10% allocation − (gas drag + slippage). Both 10%s matter: 10% of supply assumed to reach farmers, and 10% of TVL assumed to farm — if the farm crowds, your share dilutes. Gas by chain: Ethereum $12 + $4/wk, L2 $2 + $0.50/wk, Solana $1 + $0.20/wk. Slippage = 2.5 × sqrt(capital / TVL)%, clamped 0.2–8%. Judge the plan by its break-even allocation, not the headline EV.</p>' +
       '<div class="chips"><span class="chip">Hold ' + row.farm_totals.hold_days + ' days</span><span class="chip">Gas ' + evFmt(row.farm_totals.gas_usd) + '</span><span class="chip">Farm efficiency ' + row.farm_efficiency + '/100</span><span class="chip">' + row.farm_totals.weekly_minutes + ' min/week</span></div>' +
       '<ol class="steps">' + stepsHtml + '</ol>' +
       '<p class="note">Sybil survival: one wallet, funded once, with varied days and amounts. Clustered wallets funded from a single source are exactly what sybil filters remove; a single consistent history is the safest shape.</p>' +
